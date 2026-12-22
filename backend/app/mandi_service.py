@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import os
+from datetime import datetime, timezone
 
 import pandas as pd
 from fastapi import HTTPException
@@ -10,7 +12,10 @@ from sqlalchemy import select
 
 from .database import SessionLocal
 from .models import MandiRecord
-from .services import cached_market_frame
+from .services import cached_market_frame, live_market_frame
+
+def normalize_location(value: str | None) -> str:
+    return ' '.join((value or '').casefold().replace('&',' and ').split())
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -23,9 +28,16 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 def _records(state: str | None = None) -> pd.DataFrame:
     frame = cached_market_frame()
+    timestamp=frame.attrs.get('sync_timestamp')
+    stale=True
+    if timestamp:
+        try: stale=(datetime.now(timezone.utc)-datetime.fromisoformat(timestamp)).total_seconds()>max(0,int(os.getenv('MANDI_CACHE_TTL_SEC','300')))
+        except ValueError: stale=True
+    if frame.empty or stale:
+        try: frame=live_market_frame(limit=100)
+        except HTTPException: pass
     if state and not frame.empty:
-        frame = frame[frame['state'].astype(str).str.casefold() == state.strip().casefold()].copy()
-        frame.attrs['source'] = 'cached_real'
+        frame = frame[frame['state'].astype(str).map(normalize_location) == normalize_location(state)].copy()
     return frame
 
 
@@ -81,9 +93,9 @@ def market_rates(lat=None, lon=None, commodity=None, district=None, state=None):
     all_commodities = sorted(frame['commodity'].dropna().astype(str).unique().tolist())
     available_districts = district_options(state if lat is None else None)
     if lat is None and district:
-        frame = frame[frame['district'].astype(str).str.casefold() == district.strip().casefold()].copy()
+        frame = frame[frame['district'].astype(str).map(normalize_location) == normalize_location(district)].copy()
     if commodity:
-        frame = frame[frame['commodity'].astype(str).str.casefold() == commodity.strip().casefold()].copy()
+        frame = frame[frame['commodity'].astype(str).map(normalize_location) == normalize_location(commodity)].copy()
 
     frame['_arrival_sort'] = pd.to_datetime(frame['arrival_date'], errors='coerce', dayfirst=True)
     frame = frame.sort_values('_arrival_sort', ascending=False).drop_duplicates(

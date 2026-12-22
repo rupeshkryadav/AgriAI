@@ -13,7 +13,11 @@ if DATABASE_URL.startswith('sqlite:///'):
     sqlite_path = Path(DATABASE_URL.removeprefix('sqlite:///'))
     if not sqlite_path.is_absolute():
         DATABASE_URL = f"sqlite:///{(PROJECT_ROOT / sqlite_path).resolve().as_posix()}"
-SECRET = os.getenv('JWT_SECRET', 'development-only-change-me')
+SECRET = os.getenv('JWT_SECRET', '').strip()
+if not SECRET:
+    if os.getenv('ENVIRONMENT', 'development').casefold() in {'production', 'prod'}:
+        raise RuntimeError('JWT_SECRET must be configured in production.')
+    SECRET = 'local-development-secret-change-before-deployment'
 pwd = CryptContext(schemes=['pbkdf2_sha256'], deprecated='auto')
 def hash_password(value: str): return pwd.hash(value)
 def verify_password(value: str, hashed: str): return pwd.verify(value, hashed)

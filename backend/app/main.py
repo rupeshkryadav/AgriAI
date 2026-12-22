@@ -1,7 +1,10 @@
 import os
+import time
+from collections import defaultdict, deque
 from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -16,6 +19,19 @@ from .ai_service import diagnose_leaf
 @asynccontextmanager
 async def lifespan(app): initialize_database(Base); yield
 app=FastAPI(title='FarmerConnect API',version='2.0.0',lifespan=lifespan)
+_ai_hits=defaultdict(deque)
+@app.middleware('http')
+async def ai_rate_limit(request, call_next):
+    path=request.url.path
+    if request.method=='POST' and (path in {'/api/ai-doctor','/api/ai-doctor/chat','/api/disease/predict','/api/auth/login','/api/auth/register'}):
+        now=time.monotonic(); key=request.client.host if request.client else 'unknown'; bucket=_ai_hits[key]
+        while bucket and now-bucket[0]>=60: bucket.popleft()
+        maximum=max(1,int(os.getenv('AI_RATE_LIMIT_PER_MINUTE','12'))) if path.startswith('/api/ai') or path.startswith('/api/disease') else max(1,int(os.getenv('AUTH_RATE_LIMIT_PER_MINUTE','20')))
+        if len(bucket)>=maximum:
+            message='AI request limit reached. Please wait a minute and try again.' if path.startswith('/api/ai') or path.startswith('/api/disease') else 'Too many sign-in attempts. Please wait a minute and try again.'
+            return JSONResponse(status_code=429,content={'detail':message},headers={'Retry-After':'60'})
+        bucket.append(now)
+    return await call_next(request)
 from .routers.ai_doctor import router as ai_doctor_router
 from .routers.market import router as mandi_router
 from .routers.community import router as community_router
@@ -38,7 +54,7 @@ def system_status():
         'Live market feed':{'ready':bool(os.getenv('DATA_GOV_API_KEY')),'detail':'India OGD / AGMARKNET API key configured.' if os.getenv('DATA_GOV_API_KEY') else 'DATA_GOV_API_KEY is not configured.'},
         'Historical market data':{'ready':(root/'data'/'processed'/'market_prices.csv').exists(),'detail':'Preprocessed market dataset is available.' if (root/'data'/'processed'/'market_prices.csv').exists() else 'Download and preprocess official market data first.'},
         'Price forecast model':{'ready':(root/'ml'/'artifacts'/'price_model.joblib').exists(),'detail':'Persisted price model is available.' if (root/'ml'/'artifacts'/'price_model.joblib').exists() else 'Train the price model after preprocessing data.'},
-        'Crop disease model':{'ready':(root/'ml'/'crop_doctor_model.pt').exists() or (root/'ml'/'artifacts'/'disease_model.joblib').exists(),'detail':'Persisted crop doctor model is available.' if (root/'ml'/'crop_doctor_model.pt').exists() or (root/'ml'/'artifacts'/'disease_model.joblib').exists() else 'Train locally or configure GEMINI_API_KEY for vision fallback.'},
+        'Crop disease model':{'ready':(root/'ml'/'crop_doctor_model.pt').exists() and (root/'ml'/'class_indices.json').exists(),'detail':'Persisted MobileNetV3 weights and class mapping are available.' if (root/'ml'/'crop_doctor_model.pt').exists() and (root/'ml'/'class_indices.json').exists() else 'Train locally or configure GEMINI_API_KEY for vision fallback.'},
         'AI Doctor':{'ready':bool(os.getenv('GEMINI_API_KEY')),'detail':'Gemini advice and multilingual chat are configured.' if os.getenv('GEMINI_API_KEY') else 'Configure GEMINI_API_KEY for AI-generated advice.'},
         'Database':{'ready':True,'detail':'Application database is configured; tables initialise on startup.'}
     }}
@@ -60,25 +76,40 @@ def update_profile(x:Profile,u:User=Depends(current),db:Session=Depends(get_db))
     db.commit(); return user_out(u)
 @app.get('/api/market/prices')
 def prices(commodity:str|None=None,state:str|None=None,district:str|None=None,market:str|None=None,limit:int=100,live:bool=True):
+    limit=max(1,min(limit,500))
     df=live_market_frame(limit) if live else market_frame()
     for col,val in [('commodity',commodity),('state',state),('district',district),('market',market)]:
-        if val: df=df[df[col].astype(str).str.contains(val,case=False,na=False)]
-    source='Live AGMARKNET/India OGD data' if live else 'Historical imported AGMARKNET/OGD data'
-    return {'source':source,'records':df.sort_values('arrival_date',ascending=False).head(min(limit,500)).to_dict('records')}
+        if val: df=df[df[col].astype(str).str.casefold().str.contains(val.strip().casefold(),regex=False,na=False)]
+    source=df.attrs.get('source') or ('historical_import' if not live else 'verified_market_data')
+    return {'source':source,'records':df.sort_values('arrival_date',ascending=False).head(limit).to_dict('records')}
 @app.get('/api/market/options')
 def options():
     df=market_frame(); return {x:sorted(df[x].dropna().astype(str).unique().tolist())[:1000] for x in ['commodity','state','district','market','variety']}
 @app.post('/api/predictions')
 def price_prediction(x:PriceRequest,u:User=Depends(current),db:Session=Depends(get_db)):
-    result=predict_price(x); p=Prediction(user_id=u.id,commodity=x.commodity,state=x.state,district=x.district,market=x.market,variety=x.variety,prediction_date=x.prediction_date,predicted_price=result['predicted_price'],reference_price=result['reference_price'],lower=result['range'][0],upper=result['range'][1]); db.add(p);db.add(Notification(user_id=u.id,message=f'Price prediction completed for {x.commodity}.'));db.commit(); return result
+    result=predict_price(x); interval=result.get('range')
+    p=Prediction(user_id=u.id,commodity=x.commodity,state=x.state,district=x.district,market=x.market,variety=x.variety,prediction_date=x.prediction_date,predicted_price=result['predicted_price'],reference_price=result['reference_price'],lower=interval[0] if interval else None,upper=interval[1] if interval else None)
+    try:
+        db.add(p);db.add(Notification(user_id=u.id,message=f'Price prediction completed for {x.commodity}.'));db.commit()
+    except Exception:
+        db.rollback();raise HTTPException(500,'Prediction could not be saved. Please retry.')
+    return result
 @app.get('/api/predictions/recent')
 def recent(u:User=Depends(current),db:Session=Depends(get_db)):
     return [{'id':p.id,'commodity':p.commodity,'predicted_price':p.predicted_price,'prediction_date':p.prediction_date,'created_at':p.created_at} for p in db.scalars(select(Prediction).where(Prediction.user_id==u.id).order_by(Prediction.created_at.desc()).limit(10))]
 @app.post('/api/disease/predict')
 async def disease(image:UploadFile=File(...),language:str=Form('English'),u:User=Depends(current)):
     if image.content_type not in {'image/jpeg','image/png','image/webp'}: raise HTTPException(415,'Only JPEG, PNG, and WEBP are allowed.')
-    raw=await image.read()
-    if not raw or len(raw)>int(os.getenv('MAX_UPLOAD_MB','8'))*1024*1024: raise HTTPException(413,'Image is empty or exceeds the upload limit.')
+    max_bytes=int(os.getenv('MAX_UPLOAD_MB','5'))*1024*1024
+    raw=await image.read(max_bytes+1)
+    if not raw or len(raw)>max_bytes: raise HTTPException(413,'Image is empty or exceeds the upload limit.')
+    from PIL import Image, UnidentifiedImageError
+    import io
+    try:
+        with Image.open(io.BytesIO(raw)) as decoded:
+            actual={'JPEG':'image/jpeg','PNG':'image/png','WEBP':'image/webp'}.get(decoded.format);decoded.verify()
+    except (UnidentifiedImageError,OSError) as exc: raise HTTPException(422,'Upload a valid JPEG, PNG, or WEBP image.') from exc
+    if actual!=image.content_type: raise HTTPException(415,'Image content does not match its declared type.')
     return await diagnose_leaf(raw,image.content_type,language)
 def post_out(p): return {'id':p.id,'title':p.title,'body':p.body,'category':p.category,'likes':p.likes or 0,'image_url':p.image_url,'created_at':p.created_at,'author':{'id':p.author.id,'name':p.author.name,'state':p.author.state},'comments':[{'id':c.id,'body':c.body,'created_at':c.created_at,'author':{'id':c.author.id,'name':c.author.name}} for c in p.comments]}
 @app.get('/api/posts')

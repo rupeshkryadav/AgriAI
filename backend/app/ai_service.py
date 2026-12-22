@@ -41,7 +41,8 @@ def _generate(contents, system_prompt):
     # Prefer the current stable Flash endpoint, then use explicitly configured
     # alternates. Model availability can differ between API projects.
     model=os.getenv('GEMINI_MODEL','gemini-3.8-flash').strip()
-    fallbacks=[x.strip() for x in os.getenv('GEMINI_FALLBACK_MODELS','gemini-3.6-flash,gemini-flash-latest').split(',') if x.strip() and x.strip()!=model]
+    fallbacks=[x.strip() for x in os.getenv('GEMINI_FALLBACK_MODELS','gemini-3.6-flash,gemini-3.5-flash-lite,gemini-flash-latest').split(',') if x.strip() and x.strip()!=model]
+    if 'gemini-3.5-flash-lite'!=model and 'gemini-3.5-flash-lite' not in fallbacks: fallbacks.append('gemini-3.5-flash-lite')
     client=_client()
     failures=[]
     try:
@@ -74,6 +75,8 @@ def _generate(contents, system_prompt):
         # Keep provider failure separate from app failures and expose an actionable
         # status without leaking SDK response bodies or secrets to the browser.
         if any(':429' in item or ':503' in item or ':504' in item for item in failures):
+            if any(':429' in item for item in failures):
+                raise HTTPException(503,'Gemini rate limit or quota reached. Check the API project usage and limits, then retry after capacity is available.')
             raise HTTPException(503,'Gemini is temporarily overloaded. Please retry in a few seconds.')
         if any(':404' in item for item in failures):
             raise HTTPException(503,'No configured Gemini model is available for this API key. Set GEMINI_MODEL to a model enabled for the project.')

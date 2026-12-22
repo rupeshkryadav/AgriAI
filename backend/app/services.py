@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from dotenv import load_dotenv
 from .database import SessionLocal
 from .models import MandiRecord
+from .price_features import request_features
 
 ROOT=Path(__file__).resolve().parents[1]
 DATA=ROOT/'data'
@@ -28,15 +29,15 @@ def live_market_frame(limit=100):
     last_error=None
     try:
         if not key: raise RuntimeError('DATA_GOV_API_KEY is not configured.')
-        session=requests.Session()
-        response=session.get(
+        with requests.Session() as session:
+          response=session.get(
             url,
             params={'api-key':key,'format':'json','limit':min(max(int(limit),1),100)},
             headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'},
-            timeout=30.0,
-        )
-        response.raise_for_status()
-        records=response.json().get('records',[])
+            timeout=min(2.5,max(0.5,float(os.getenv('LIVE_MARKET_TIMEOUT_SEC','2.5')))),
+          )
+          response.raise_for_status()
+          records=response.json().get('records',[])
         frame=_normalize_mandi_records(records)
         if not frame.empty:
             sync_timestamp=save_mandi_records(frame)
@@ -45,7 +46,7 @@ def live_market_frame(limit=100):
             return frame
         last_error='The live AGMARKNET request returned no records.'
     except (requests.RequestException,ValueError,RuntimeError,TypeError,AttributeError) as exc:
-        last_error=str(exc)
+        last_error=type(exc).__name__
     frame,cached_at=read_cached_mandi_records()
     if not frame.empty:
         frame.attrs['source']='cached_real'
@@ -65,9 +66,15 @@ def _normalize_mandi_records(records):
     for col in ('lat','lon'):
         if col not in frame: frame[col]=None
         frame[col]=pd.to_numeric(frame[col],errors='coerce')
-    frame=frame.dropna(subset=['commodity','state','district','market','modal_price'])
+    invalid_coords=frame['lat'].notna()&((frame['lat'] < -90)|(frame['lat'] > 90)) | frame['lon'].notna()&((frame['lon'] < -180)|(frame['lon'] > 180))
+    frame.loc[invalid_coords,['lat','lon']]=None
+    frame=frame.dropna(subset=['commodity','state','district','market','arrival_date','modal_price'])
     for col in ('commodity','state','district','market','arrival_date'):
         frame[col]=frame[col].fillna('').astype(str).str.strip()
+    frame['arrival_date']=pd.to_datetime(frame['arrival_date'],errors='coerce',dayfirst=True).dt.strftime('%Y-%m-%d')
+    frame=frame.dropna(subset=['arrival_date'])
+    frame=frame[(frame['modal_price']>0)&(frame['modal_price']<1_000_000)]
+    frame=frame.drop_duplicates(subset=['commodity','variety','state','district','market','arrival_date'],keep='last')
     frame['variety']=frame['variety'].fillna('').astype(str).str.strip()
     return frame
 
@@ -119,10 +126,13 @@ def predict_price(payload):
     path=ART/'price_model.joblib'; meta=ART/'price_metrics.json'
     if not path.exists(): raise HTTPException(503,'Price model is not trained yet.')
     model=joblib.load(path); frame=market_frame(); date=pd.Timestamp(payload.prediction_date)
-    row={'commodity':payload.commodity,'state':payload.state,'district':payload.district or 'Unknown','market':payload.market or 'Unknown','variety':payload.variety or 'Unknown','year':date.year,'month':date.month,'dayofyear':date.dayofyear}
+    row=request_features(frame,payload,date)
+    if row is None: raise HTTPException(422,'There is not enough prior verified price history for this crop and market.')
     try: value=float(model.predict(pd.DataFrame([row]))[0])
     except Exception as exc: raise HTTPException(422,'The model cannot process these prediction inputs.') from exc
-    ref=frame[(frame.commodity.str.lower()==payload.commodity.lower()) & (frame.state.str.lower()==payload.state.lower())]
-    reference=float(ref.modal_price.iloc[-1]) if len(ref) else None
-    metrics=json.loads(meta.read_text(encoding='utf-8')) if meta.exists() else {}; mae=float(metrics.get('mae',value*.15))
-    return {'predicted_price':round(value,2),'unit':'₹/quintal','reference_price':reference,'range':[round(value-mae,2),round(value+mae,2)],'metrics':metrics,'disclaimer':'Forecast based on imported historical records; not a live quote or guarantee.'}
+    ref=frame[(frame.commodity.str.casefold()==payload.commodity.casefold()) & (frame.state.str.casefold()==payload.state.casefold()) & (pd.to_datetime(frame.arrival_date,errors='coerce')<=date)]
+    reference=float(ref.sort_values('arrival_date').modal_price.iloc[-1]) if len(ref) else None
+    metrics=json.loads(meta.read_text(encoding='utf-8')) if meta.exists() else {}
+    mae=metrics.get('mae')
+    interval=[round(max(0,value-float(mae)),2),round(value+float(mae),2)] if isinstance(mae,(int,float)) and mae>=0 else None
+    return {'predicted_price':round(value,2),'prediction_date':payload.prediction_date,'commodity':payload.commodity,'state':payload.state,'district':payload.district,'market':payload.market,'unit':'₹/quintal','reference_price':reference,'range':interval,'metrics':metrics,'evaluation_status':'evaluated' if metrics else 'metrics_unavailable','disclaimer':'Forecast based on imported historical records; not a live quote or guarantee.'}

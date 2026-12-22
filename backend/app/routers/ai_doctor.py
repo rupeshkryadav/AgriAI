@@ -30,8 +30,9 @@ class ChatRequest(BaseModel):
 async def diagnose(image: UploadFile = File(...), language: str = Form("English")):
     if image.content_type not in {"image/jpeg", "image/png", "image/webp"}:
         raise HTTPException(415, "Upload a JPEG, PNG, or WEBP leaf photo.")
-    content = await image.read()
-    if not content or len(content) > int(os.getenv("MAX_UPLOAD_MB", "8")) * 1024 * 1024:
+    max_bytes=int(os.getenv("MAX_UPLOAD_MB", "5"))*1024*1024
+    content = await image.read(max_bytes+1)
+    if not content or len(content) > max_bytes:
         raise HTTPException(413, "Image is empty or exceeds the upload limit.")
     try:
         with Image.open(io.BytesIO(content)) as decoded:
