@@ -18,6 +18,9 @@ backend/data/processed/*
 !backend/data/processed/india_district_coordinates.json
 backend/ml/artifacts/*
 !backend/ml/artifacts/.gitkeep
+!backend/ml/artifacts/disease_rf_model.joblib
+!backend/ml/artifacts/disease_class_mapping.json
+!backend/ml/artifacts/disease_metrics.json
 frontend/node_modules/
 frontend/dist/
 backend/.venv/

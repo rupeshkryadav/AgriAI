@@ -89,3 +89,12 @@ def test_prediction_with_missing_evaluation_range_is_saved(monkeypatch):
         result=c.post('/api/predictions',headers=headers,json={'commodity':'Tomato','state':'Karnataka','prediction_date':'2026-09-01'})
         assert result.status_code==200 and result.json()['range'] is None
         assert c.get('/api/predictions/recent',headers=headers).json()[0]['predicted_price']==123.0
+
+def test_market_record_normalizer_keeps_mixed_date_formats():
+    from app.services import _normalize_mandi_records
+    records=[
+        {'commodity':'Wheat','variety':'FAQ','state':'Uttar Pradesh','district':'Ghaziabad','market':'A','arrival_date':'2026-12-22','min_price':'2000','max_price':'2200','modal_price':'2100'},
+        {'commodity':'Wheat','variety':'FAQ','state':'Uttar Pradesh','district':'Ghaziabad','market':'A','arrival_date':'29/10/2026','min_price':'1900','max_price':'2100','modal_price':'2000'},
+    ]
+    result=_normalize_mandi_records(records)
+    assert sorted(result['arrival_date'].tolist())==['2026-10-29','2026-12-22']

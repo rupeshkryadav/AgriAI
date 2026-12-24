@@ -3,6 +3,7 @@ import io
 import json
 import logging
 import os
+from functools import lru_cache
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -13,6 +14,39 @@ ROOT=Path(__file__).resolve().parents[1]
 load_dotenv(ROOT/'.env')
 GEMINI_KEY_ERROR='Gemini API Key is missing or invalid in backend/.env'
 logger=logging.getLogger(__name__)
+
+
+@lru_cache(maxsize=2)
+def _load_disease_rf(_modified_ns, _size):
+    path=ROOT/'ml'/'artifacts'/'disease_rf_model.joblib'
+    if not path.is_file(): return None
+    try:
+        import joblib
+        return joblib.load(path)
+    except Exception as exc:
+        logger.warning('Local Random Forest disease model could not be loaded (%s).',type(exc).__name__)
+        return None
+
+
+def _local_rf_prediction(raw):
+    model_path=ROOT/'ml'/'artifacts'/'disease_rf_model.joblib'
+    if not model_path.is_file(): return None
+    try: stat=model_path.stat()
+    except OSError: return None
+    model=_load_disease_rf(stat.st_mtime_ns,stat.st_size)
+    if model is None: return None
+    try:
+        import io
+        import numpy as np
+        from .disease_features import image_features
+        image=Image.open(io.BytesIO(raw)).convert('RGB')
+        vector=image_features(image).reshape(1,-1)
+        probabilities=model.predict_proba(vector)[0]
+        index=int(np.argmax(probabilities))
+        return {'disease':str(model.classes_[index]),'confidence':None,'score':round(float(probabilities[index])*100,1),'source':'local_random_forest'}
+    except Exception as exc:
+        logger.warning('Local Random Forest disease inference failed (%s).',type(exc).__name__)
+        return None
 AGRICULTURE_SYSTEM_PROMPT=(
     'You are FarmerConnect, an agricultural extension assistant for farmers in India. '
     'Give a complete, clear, practical answer in the farmer\'s requested or detected language. Use that language\'s natural script, '
@@ -89,6 +123,8 @@ def _generate(contents, system_prompt):
             pass
 
 def _local_leaf_prediction(raw):
+    local=_local_rf_prediction(raw)
+    if local: return local
     weights=ROOT/'ml'/'crop_doctor_model.pt'
     classes=ROOT/'ml'/'class_indices.json'
     if not weights.is_file() or not classes.is_file(): return None
@@ -111,7 +147,7 @@ def _local_leaf_prediction(raw):
 async def diagnose_leaf(raw:bytes,mime_type:str,language:str='English'):
     response_language='the farmer\'s language, which may be inferred from the conversation; use English only if no language context is available' if not language or language.strip().casefold() in {'auto','auto-detect','detect'} else language
     local=_local_leaf_prediction(raw)
-    hint=(f"A local image model suggested {local['disease']} at {local['confidence']}% confidence. Treat it only as a secondary clue. " if local else '')
+    hint=(f"A local image classifier suggested {local['disease']} (uncalibrated model vote score {local.get('score',local.get('confidence'))}%). Treat this only as a secondary clue, not a diagnosis. " if local else '')
     prompt=(f'Analyze this crop leaf photograph and respond in {response_language}. {hint}'
             'Give: (1) likely disease or say it cannot be identified, with visual evidence and uncertainty; '
             '(2) severity as low, moderate, or high and why; (3) immediate field actions; '
@@ -120,7 +156,7 @@ async def diagnose_leaf(raw:bytes,mime_type:str,language:str='English'):
             'If image quality is insufficient, request a clearer close-up. State that photo screening is not lab confirmation.')
     from google.genai import types
     result=await asyncio.to_thread(_generate,[prompt,types.Part.from_bytes(data=raw,mime_type=mime_type)],f'{AGRICULTURE_SYSTEM_PROMPT} Respond in {response_language}.')
-    return {'disease':local['disease'] if local else 'Gemini visual diagnosis','confidence':local['confidence'] if local else None,'classifier':local['source'] if local else 'gemini_vision','diagnosis':result,'advice':result,'language':language,'disclaimer':'Photo screening is advisory and is not a laboratory diagnosis.'}
+    return {'disease':local['disease'] if local else 'Gemini visual diagnosis','confidence':local['confidence'] if local else None,'classifier_score':local.get('score') if local else None,'classifier':local['source'] if local else 'gemini_vision','diagnosis':result,'advice':result,'language':language,'disclaimer':'Photo screening is advisory and is not a laboratory diagnosis. Local classifier scores are not calibrated probabilities.'}
 
 async def chat_with_gemini(message:str,language:str='English',history=None):
     from google.genai import types

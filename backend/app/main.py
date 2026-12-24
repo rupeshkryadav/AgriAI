@@ -54,7 +54,10 @@ def system_status():
         'Live market feed':{'ready':bool(os.getenv('DATA_GOV_API_KEY')),'detail':'India OGD / AGMARKNET API key configured.' if os.getenv('DATA_GOV_API_KEY') else 'DATA_GOV_API_KEY is not configured.'},
         'Historical market data':{'ready':(root/'data'/'processed'/'market_prices.csv').exists(),'detail':'Preprocessed market dataset is available.' if (root/'data'/'processed'/'market_prices.csv').exists() else 'Download and preprocess official market data first.'},
         'Price forecast model':{'ready':(root/'ml'/'artifacts'/'price_model.joblib').exists(),'detail':'Persisted price model is available.' if (root/'ml'/'artifacts'/'price_model.joblib').exists() else 'Train the price model after preprocessing data.'},
-        'Crop disease model':{'ready':(root/'ml'/'crop_doctor_model.pt').exists() and (root/'ml'/'class_indices.json').exists(),'detail':'Persisted MobileNetV3 weights and class mapping are available.' if (root/'ml'/'crop_doctor_model.pt').exists() and (root/'ml'/'class_indices.json').exists() else 'Train locally or configure GEMINI_API_KEY for vision fallback.'},
+        'Crop disease model':{
+            'ready':(root/'ml'/'artifacts'/'disease_rf_model.joblib').exists() or ((root/'ml'/'crop_doctor_model.pt').exists() and (root/'ml'/'class_indices.json').exists()),
+            'detail':'A persisted local disease classifier is available.' if (root/'ml'/'artifacts'/'disease_rf_model.joblib').exists() or ((root/'ml'/'crop_doctor_model.pt').exists() and (root/'ml'/'class_indices.json').exists()) else 'Train a local classifier or configure GEMINI_API_KEY for vision fallback.'
+        },
         'AI Doctor':{'ready':bool(os.getenv('GEMINI_API_KEY')),'detail':'Gemini advice and multilingual chat are configured.' if os.getenv('GEMINI_API_KEY') else 'Configure GEMINI_API_KEY for AI-generated advice.'},
         'Database':{'ready':True,'detail':'Application database is configured; tables initialise on startup.'}
     }}

@@ -13,7 +13,7 @@ def prepare_training_frame(frame: pd.DataFrame) -> pd.DataFrame:
     for name in GROUP_COLUMNS:
         if name not in data: data[name]='Unknown'
         data[name]=data[name].fillna('Unknown').astype(str).str.strip().replace('', 'Unknown')
-    data['arrival_date']=pd.to_datetime(data['arrival_date'],errors='coerce',dayfirst=True)
+    data['arrival_date']=pd.to_datetime(data['arrival_date'],errors='coerce',format='mixed',dayfirst=True)
     for name in ('modal_price','min_price','max_price'):
         if name not in data: data[name]=pd.NA
         data[name]=pd.to_numeric(data[name],errors='coerce')
@@ -37,7 +37,7 @@ def request_features(frame: pd.DataFrame, payload, prediction_date: pd.Timestamp
         if field not in {'commodity','state'} and not getattr(payload,field,None): continue
         matched=data[field].fillna('Unknown').astype(str).str.strip().str.casefold()==str(value).strip().casefold()
         data=data[matched]
-    data=data[pd.to_datetime(data['arrival_date'],errors='coerce',dayfirst=True)<=prediction_date]
+    data=data[pd.to_datetime(data['arrival_date'],errors='coerce',format='mixed',dayfirst=True)<=prediction_date]
     if data.empty: return None
     data=data.sort_values('arrival_date')
     modal=pd.to_numeric(data.modal_price,errors='coerce').dropna()

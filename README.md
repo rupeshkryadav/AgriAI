@@ -6,7 +6,7 @@ The team plan and intended API integrations are in [docs/mvp-roadmap.md](docs/mv
 
 ## Data and model behavior
 
-The mandi finder uses only India OGD / AGMARKNET records. It resolves market and district coordinates through OpenStreetMap Nominatim and stores resolved coordinates in SQLite; no sample market prices or seed community records are included. Configure both `DATA_GOV_API_KEY` and `GEMINI_API_KEY` in `backend/.env`. The AI Doctor sends every photo to Gemini Vision, adding a local MobileNetV3 prediction as a secondary signal when trained weights are present. Gemini uses `gemini-3.8-flash` by default and retries `gemini-3.6-flash` for transient model overload.
+The mandi finder uses only India OGD / AGMARKNET records. It resolves market and district coordinates through OpenStreetMap Nominatim and stores resolved coordinates in SQLite; no sample market prices or seed community records are included. Configure `DATA_GOV_API_KEY` and `GEMINI_API_KEY` in `backend/.env`. The AI Doctor sends photos to Gemini Vision and adds a local Random Forest leaf-classification result as a secondary clue when trained weights are present. A random forest regressor is reserved for numeric mandi-price forecasting; it is served only after enough real historical observations can be evaluated chronologically. Gemini uses `gemini-3.8-flash` by default and retries `gemini-3.6-flash` for transient model overload.
 
 ## Setup (PowerShell)
 
@@ -27,18 +27,29 @@ npm install
 npm run dev
 ```
 
-`setup.py` installs API dependencies and attempts optional crop-model training. To train, install `backend/ml/requirements-torch.txt` and configure Kaggle credentials (`KAGGLE_USERNAME` and `KAGGLE_KEY`), or place PlantVillage class folders under `backend/data/plantvillage`. Without data or torch, the API still starts and uses Gemini Vision when configured.
+`setup.py` installs API dependencies and attempts optional MobileNetV3 training. The API itself does not require PyTorch; the uploaded PlantVillage archive can train the local Random Forest classifier with the command below. If no local classifier exists, Gemini Vision remains available when configured.
 
-## Optional crop model training
+## Leaf disease classifier training
 
 From `backend`:
 
 ```powershell
-pip install -r ml/requirements-torch.txt
-$env:KAGGLE_USERNAME='your-kaggle-username'
-$env:KAGGLE_KEY='your-kaggle-key'
-python ml/setup_and_train.py
+python ml/train_disease.py --archive C:/path/to/archive.zip
 ```
+
+The command reads the canonical `PlantVillage/<class>/<image>` tree, ignores duplicate nested copies, writes the model and class mapping under `ml/artifacts`, and records held-out metrics and a confusion matrix in `ml/artifacts/disease_metrics.json`. The current classifier score is not a calibrated probability and PlantVillage validation does not establish field-photo performance.
+
+## Mandi price forecast training
+
+From `backend`, download available data.gov.in records, merge them with the persisted mandi database, then train only if the imported real history supports a chronological holdout:
+
+```powershell
+python ml/download_data.py
+python ml/prepare_market_prices.py
+python ml/train_price.py
+```
+
+The price model is a `RandomForestRegressor`, because mandi price is a continuous value. The training script compares it with a median baseline and records MAE, RMSE and R². If there are too few distinct dates or lagged observations, training stops without creating a prediction model; AGMARKNET image labels are never treated as price data.
 
 Detailed provenance, actual-schema inspection behavior, licenses, and locations: [docs/dataset_sources.md](docs/dataset_sources.md). Run tests with `pytest`; build client with `npm run build`.
 

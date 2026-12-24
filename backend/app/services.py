@@ -71,7 +71,9 @@ def _normalize_mandi_records(records):
     frame=frame.dropna(subset=['commodity','state','district','market','arrival_date','modal_price'])
     for col in ('commodity','state','district','market','arrival_date'):
         frame[col]=frame[col].fillna('').astype(str).str.strip()
-    frame['arrival_date']=pd.to_datetime(frame['arrival_date'],errors='coerce',dayfirst=True).dt.strftime('%Y-%m-%d')
+    # AGMARKNET/database imports can mix ISO and DD/MM/YYYY strings in the same
+    # batch. Pandas' single-format inference silently drops the later format.
+    frame['arrival_date']=pd.to_datetime(frame['arrival_date'],errors='coerce',format='mixed',dayfirst=True).dt.strftime('%Y-%m-%d')
     frame=frame.dropna(subset=['arrival_date'])
     frame=frame[(frame['modal_price']>0)&(frame['modal_price']<1_000_000)]
     frame=frame.drop_duplicates(subset=['commodity','variety','state','district','market','arrival_date'],keep='last')

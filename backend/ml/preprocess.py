@@ -6,7 +6,7 @@ df=pd.DataFrame(json.loads(raw.read_text(encoding='utf8'))['records']); normaliz
 aliases={'state':'state','district':'district','market':'market','commodity':'commodity','variety':'variety','arrival_date':'arrival_date','min_price':'min_price','max_price':'max_price','modal_price':'modal_price'}
 missing=[v for v in aliases.values() if v not in df.columns]
 if missing: raise SystemExit(f'OGD schema missing required prediction columns {missing}; inspected columns: {list(df.columns)}')
-df['arrival_date']=pd.to_datetime(df['arrival_date'],errors='coerce',dayfirst=True)
+df['arrival_date']=pd.to_datetime(df['arrival_date'],errors='coerce',format='mixed',dayfirst=True)
 for c in ['min_price','max_price','modal_price']:df[c]=pd.to_numeric(df[c],errors='coerce')
 df=df.dropna(subset=['arrival_date','commodity','state','modal_price']).drop_duplicates()
 df=df[(df.modal_price>0)&(df.modal_price<1_000_000)]

@@ -97,7 +97,7 @@ def market_rates(lat=None, lon=None, commodity=None, district=None, state=None):
     if commodity:
         frame = frame[frame['commodity'].astype(str).map(normalize_location) == normalize_location(commodity)].copy()
 
-    frame['_arrival_sort'] = pd.to_datetime(frame['arrival_date'], errors='coerce', dayfirst=True)
+    frame['_arrival_sort'] = pd.to_datetime(frame['arrival_date'], errors='coerce', format='mixed', dayfirst=True)
     frame = frame.sort_values('_arrival_sort', ascending=False).drop_duplicates(
         subset=['commodity', 'variety', 'state', 'district', 'market'], keep='first'
     ).drop(columns=['_arrival_sort'])
